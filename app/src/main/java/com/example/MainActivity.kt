@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.example.apps.AppLimitActivity
 import com.example.apps.LauncherActivity
 import com.example.apps.NetworkWhitelistActivity
 import com.example.data.AppDatabase
@@ -344,6 +345,9 @@ fun MainScreen(viewModel: MainViewModel) {
             // 5. Home launcher sorting and network whitelist controls
             item {
                 AppControlPanel(
+                    onOpenAppLimits = {
+                        context.startActivity(Intent(context, AppLimitActivity::class.java))
+                    },
                     onOpenLauncher = {
                         context.startActivity(Intent(context, LauncherActivity::class.java))
                     },
@@ -736,6 +740,7 @@ fun MinimalDelaySelector(
 
 @Composable
 fun AppControlPanel(
+    onOpenAppLimits: () -> Unit,
     onOpenLauncher: () -> Unit,
     onOpenWhitelist: () -> Unit
 ) {
@@ -760,6 +765,24 @@ fun AppControlPanel(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+
+        Button(
+            onClick = onOpenAppLimits,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = TomatoRed
+            )
+        ) {
+            Icon(
+                imageVector = Icons.Default.Timer,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.size(6.dp))
+            Text("应用限时（到时锁屏）")
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),

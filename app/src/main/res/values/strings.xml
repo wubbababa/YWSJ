@@ -29,4 +29,6 @@
     <string name="warning_sub_header">放下设备，立地成佛。闭上眼睛，深呼吸，给生活一些留白。</string>
     <string name="warning_exit_countdown">我认错了 (%1$d秒)</string>
     <string name="warning_exit_active">我认错了，放下设备</string>
+    <string name="app_limit_service_label">又玩手机・应用限时</string>
+    <string name="app_limit_service_desc">识别当前正在使用的应用，按你为每个应用设置的每日限时计时；到时先倒计时 60 秒，然后锁屏。</string>
 </resources>

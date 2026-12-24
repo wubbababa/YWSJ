@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
@@ -75,6 +76,11 @@
         </activity>
 
         <activity
+            android:name=".apps.AppLimitActivity"
+            android:exported="false"
+            android:theme="@style/Theme.MyApplication" />
+
+        <activity
             android:name=".apps.NetworkWhitelistActivity"
             android:exported="false"
             android:theme="@style/Theme.MyApplication" />
@@ -97,6 +103,20 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Monitor screen unlocking state and warning users after one minute of continuous usage to assist with digital detox." />
+        </service>
+
+        <!-- Per-app daily limit: foreground detection + lock screen. -->
+        <service
+            android:name=".service.AppLimitAccessibilityService"
+            android:exported="true"
+            android:label="@string/app_limit_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/app_limit_accessibility_service" />
         </service>
 
     </application>
