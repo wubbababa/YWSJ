@@ -189,7 +189,8 @@ private fun AppLimitScreen(onBack: () -> Unit) {
 
             Text(
                 text = "限时按每天累计计算，0 点重置。到时顶部会出现 60 秒倒计时，" +
-                    "离开该应用可取消；倒计时结束直接锁屏。已超限的应用再打开会重新倒计时。",
+                    "离开该应用可取消，也可以点按钮增加 5/15 分钟（只对今天有效）；" +
+                    "倒计时结束直接锁屏。已超限的应用再打开会重新倒计时。",
                 color = MinimalTextMuted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp,

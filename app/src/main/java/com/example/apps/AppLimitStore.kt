@@ -45,6 +45,36 @@ class AppLimitStore(context: Context) {
             .toMap()
     }
 
+    /** Extra minutes granted for today only, via the countdown banner. */
+    fun getExtraMinutesToday(packageName: String, today: String = todayKey()): Int {
+        return preferences.getInt(extraKey(today, packageName), 0)
+    }
+
+    /**
+     * Grants more time for today without changing the standing daily limit,
+     * so tomorrow the original limit applies again.
+     */
+    fun addExtraMinutesToday(
+        packageName: String,
+        minutes: Int,
+        today: String = todayKey()
+    ): Int {
+        if (minutes <= 0) return getExtraMinutesToday(packageName, today)
+        val key = extraKey(today, packageName)
+        val updated = preferences.getInt(key, 0) + minutes
+        preferences.edit().putInt(key, updated).apply()
+        return updated
+    }
+
+    /** Standing limit plus today's extensions, or null when not limited. */
+    fun getEffectiveLimitMinutes(
+        packageName: String,
+        today: String = todayKey()
+    ): Int? {
+        val base = getLimitMinutes(packageName) ?: return null
+        return base + getExtraMinutesToday(packageName, today)
+    }
+
     fun getUsedSecondsToday(packageName: String, today: String = todayKey()): Long {
         return preferences.getLong(usedKey(today, packageName), 0L)
     }
@@ -59,7 +89,7 @@ class AppLimitStore(context: Context) {
 
     /** True once today's accumulated usage reaches the app's limit. */
     fun isLimitReached(packageName: String, today: String = todayKey()): Boolean {
-        val limitMinutes = getLimitMinutes(packageName) ?: return false
+        val limitMinutes = getEffectiveLimitMinutes(packageName, today) ?: return false
         return getUsedSecondsToday(packageName, today) >= limitMinutes * 60L
     }
 
@@ -68,11 +98,15 @@ class AppLimitStore(context: Context) {
     private fun usedKey(today: String, packageName: String) =
         "$KEY_USED_PREFIX${today}_$packageName"
 
+    private fun extraKey(today: String, packageName: String) =
+        "$KEY_EXTRA_PREFIX${today}_$packageName"
+
     companion object {
         const val PREFERENCES_NAME = "app_limit_settings"
         const val MAX_LIMIT_MINUTES = 24 * 60
         private const val KEY_LIMIT_PREFIX = "limit_minutes_"
         private const val KEY_USED_PREFIX = "used_seconds_"
+        private const val KEY_EXTRA_PREFIX = "extra_minutes_"
 
         fun todayKey(nowMillis: Long = System.currentTimeMillis()): String {
             return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMillis))

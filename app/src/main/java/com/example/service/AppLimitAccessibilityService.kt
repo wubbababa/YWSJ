@@ -128,7 +128,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
 
     private fun onSecondTick() {
         val packageName = currentPackage ?: return
-        val limitMinutes = store.getLimitMinutes(packageName)
+        val limitMinutes = store.getEffectiveLimitMinutes(packageName)
 
         if (limitMinutes != null) {
             store.addUsedSeconds(packageName, 1L)
@@ -159,6 +159,20 @@ class AppLimitAccessibilityService : AccessibilityService() {
         Log.d(TAG, lastStatus.value)
         vibrate()
         showBanner(packageName, GRACE_SECONDS)
+    }
+
+    /**
+     * The user tapped "add time" on the countdown banner: grant extra minutes
+     * for today, cancel the lock countdown and keep counting usage.
+     */
+    private fun extendGraceTime(packageName: String, extraMinutes: Int) {
+        val totalExtra = store.addExtraMinutesToday(packageName, extraMinutes)
+        val label = appLabel(packageName)
+        gracePackage = null
+        hideBanner()
+        lastStatus.value =
+            "「$label」已增加 $extraMinutes 分钟（今日累计增加 $totalExtra 分钟）"
+        Log.d(TAG, lastStatus.value)
     }
 
     private fun cancelGrace(reason: String) {
@@ -245,24 +259,35 @@ class AppLimitAccessibilityService : AccessibilityService() {
             setTextColor(Color.WHITE)
             textSize = 14f
             layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        val lockButton = Button(this).apply {
-            text = "立即锁屏"
-            setOnClickListener {
-                gracePackage?.let { lockScreenNow(it) }
+        fun bannerButton(label: String, action: (String) -> Unit): Button {
+            return Button(this).apply {
+                text = label
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                )
+                setOnClickListener {
+                    gracePackage?.let(action)
+                }
             }
         }
-        val banner = LinearLayout(this).apply {
+        val buttonRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            addView(bannerButton("增加5分钟") { extendGraceTime(it, 5) })
+            addView(bannerButton("增加15分钟") { extendGraceTime(it, 15) })
+            addView(bannerButton("立即锁屏") { lockScreenNow(it) })
+        }
+        val banner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xE6B71C1C.toInt())
             setPadding(padding, padding, padding, padding)
             addView(textView)
-            addView(lockButton)
+            addView(buttonRow)
         }
 
         val params = WindowManager.LayoutParams(
@@ -290,7 +315,8 @@ class AppLimitAccessibilityService : AccessibilityService() {
     private fun updateBannerText(packageName: String, remainingSeconds: Int) {
         val label = appLabel(packageName)
         bannerText?.text =
-            "「$label」今日使用时间已到上限，$remainingSeconds 秒后锁屏。离开这个应用可取消。"
+            "「$label」今日使用时间已到上限，$remainingSeconds 秒后锁屏。" +
+                "点「增加时间」可延长，离开这个应用也可取消。"
     }
 
     private fun hideBanner() {

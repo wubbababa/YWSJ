@@ -56,6 +56,27 @@ class AppLimitStoreTest {
     }
 
     @Test
+    fun extraMinutesExtendTodayOnly() {
+        store.setLimitMinutes("com.example.video", 1)
+        store.addUsedSeconds("com.example.video", 60L, today = "2026-12-25")
+        assertTrue(store.isLimitReached("com.example.video", today = "2026-12-25"))
+
+        store.addExtraMinutesToday("com.example.video", 5, today = "2026-12-25")
+        assertEquals(
+            6,
+            store.getEffectiveLimitMinutes("com.example.video", today = "2026-12-25")
+        )
+        assertFalse(store.isLimitReached("com.example.video", today = "2026-12-25"))
+
+        // The standing limit is unchanged and tomorrow has no extension.
+        assertEquals(1, store.getLimitMinutes("com.example.video"))
+        assertEquals(
+            1,
+            store.getEffectiveLimitMinutes("com.example.video", today = "2026-12-26")
+        )
+    }
+
+    @Test
     fun unlimitedAppNeverTriggers() {
         store.addUsedSeconds("com.example.free", 10_000L, today = "2026-12-25")
         assertFalse(store.isLimitReached("com.example.free", today = "2026-12-25"))
