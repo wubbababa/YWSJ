@@ -22,11 +22,6 @@ jobs:
         distribution: 'temurin'
         cache: gradle
 
-    - name: Set up Gradle with Specific Version
-      uses: gradle/actions/setup-gradle@v4
-      with:
-        # AGP 9.3.x requires Gradle 9.5.0.
-        gradle-version: 9.5.0
 
     - name: Restore or Generate Debug Keystore
       run: |
@@ -39,10 +34,10 @@ jobs:
         fi
 
     - name: Run Unit Tests
-      run: gradle :app:testDebugUnitTest
+      run: ./gradlew :app:testDebugUnitTest
 
     - name: Build Debug APK with Gradle
-      run: gradle :app:assembleDebug
+      run: ./gradlew :app:assembleDebug
 
     - name: Upload Debug APK Artifact
       uses: actions/upload-artifact@v4

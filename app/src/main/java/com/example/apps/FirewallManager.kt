@@ -28,9 +28,11 @@ class FirewallManager(private val context: Context) {
         return if (result.success &&
             result.message.contains(FirewallScriptBuilder.FIREWALL_OK_MARKER)
         ) {
+            val sharedWarning = sharedUidWarning(packageNames, allowedUids)
             FirewallResult(
                 success = true,
-                message = "已允许白名单中的 ${packageNames.size} 个应用联网；系统核心进程和本应用保持放行。"
+                message = "已允许白名单中的 ${packageNames.size} 个应用联网；" +
+                    "系统核心进程和本应用保持放行。" + sharedWarning
             )
         } else {
             FirewallResult(
@@ -51,6 +53,33 @@ class FirewallManager(private val context: Context) {
             FirewallResult(true, "网络限制已关闭，所有应用恢复联网。")
         } else {
             FirewallResult(false, result.message.ifBlank { "无法恢复网络规则。" })
+        }
+    }
+
+    /**
+     * iptables matches by UID, so unselected apps that share a UID with a
+     * whitelisted app are let through as well. Surface that instead of
+     * pretending the whitelist is exact. The same applies to a whitelisted
+     * VPN app, whose tunnel carries other apps' traffic.
+     */
+    private fun sharedUidWarning(
+        packageNames: Set<String>,
+        allowedUids: List<Int>
+    ): String {
+        val allowed = allowedUids.toSet()
+        val alsoAllowed = try {
+            @Suppress("DEPRECATION")
+            packageManager.getInstalledApplications(0)
+                .filter { it.uid in allowed && it.packageName !in packageNames }
+                .map { it.packageName }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        return if (alsoAllowed.isEmpty()) {
+            ""
+        } else {
+            "注意：以下应用与白名单应用共用 UID，也会被放行：" +
+                alsoAllowed.joinToString("、") + "。"
         }
     }
 

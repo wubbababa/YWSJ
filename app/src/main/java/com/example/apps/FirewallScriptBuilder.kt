@@ -29,6 +29,7 @@ internal object FirewallScriptBuilder {
         append("uid=\"\$(id -u 2>/dev/null)\"\n")
         append("[ \"\$uid\" = \"0\" ] || fail ROOT_CHECK_FAILED\n")
         append("command -v iptables >/dev/null 2>&1 || fail IPTABLES_MISSING\n")
+        append("command -v ip6tables >/dev/null 2>&1 || fail IP6TABLES_MISSING\n")
         append("cleanup_firewall >/dev/null 2>&1 || fail IPTABLES_CLEANUP_FAILED\n")
         append("iptables -w -N $CHAIN_NAME 2>/dev/null || true\n")
         append("iptables -w -F $CHAIN_NAME || fail IPTABLES_FLUSH_FAILED\n")

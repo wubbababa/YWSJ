@@ -35,11 +35,6 @@ jobs:
         distribution: 'temurin'
         cache: gradle
 
-    - name: Set up Gradle with Specific Version
-      uses: gradle/actions/setup-gradle@v4
-      with:
-        # AGP 9.3.x requires Gradle 9.5.0.
-        gradle-version: 9.5.0
 
     # AGP signs debug builds with ~/.android/debug.keystore. A fresh runner
     # would otherwise generate a throwaway key on every build, and an APK signed
@@ -78,12 +73,12 @@ jobs:
           # <rootDir>/my-upload-key.jks) plus STORE_PASSWORD and KEY_PASSWORD.
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
           echo "Building the signed release APK."
-          gradle :app:assembleRelease
+          ./gradlew :app:assembleRelease
           echo "APK_PATH=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
           echo "APK_VARIANT=release" >> "$GITHUB_ENV"
         else
           echo "Building the debug APK (no release keystore secrets configured)."
-          gradle :app:assembleDebug
+          ./gradlew :app:assembleDebug
           echo "APK_PATH=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
           echo "APK_VARIANT=debug" >> "$GITHUB_ENV"
         fi

@@ -68,6 +68,7 @@ class DetoxService : Service() {
         private const val WARNING_DISMISS_DELAY_SECONDS = 3
         private const val PREFERENCES_NAME = "detox_settings"
         private const val KEY_DELAY_SECONDS = "delay_seconds"
+        private const val KEY_SERVICE_ENABLED = "service_enabled"
 
         // Live status flows for real-time UI synchronization
         val isServiceRunning = MutableStateFlow(false)
@@ -94,6 +95,19 @@ class DetoxService : Service() {
             if (savedDelay > 0) {
                 selectedDelaySeconds.value = savedDelay
             }
+        }
+
+        /** Whether the user left the guard on; restored after reboot/update. */
+        fun isServiceEnabled(context: Context): Boolean {
+            return context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SERVICE_ENABLED, false)
+        }
+
+        fun persistServiceEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_SERVICE_ENABLED, enabled)
+                .apply()
         }
 
         fun persistSelectedDelaySeconds(context: Context, seconds: Int) {
@@ -286,6 +300,24 @@ class DetoxService : Service() {
                 val now = SystemClock.elapsedRealtime()
                 activeSessionSeconds.value =
                     ((now - sessionStartedAtElapsedRealtime).coerceAtLeast(0L)) / 1_000L
+
+                if (currentSessionId != 0L &&
+                    activeSessionSeconds.value > 0L &&
+                    activeSessionSeconds.value % 15L == 0L
+                ) {
+                    val sessionId = currentSessionId
+                    val elapsedSeconds = activeSessionSeconds.value
+                    persistenceScope.launch {
+                        try {
+                            repository.updateSessionDuration(
+                                sessionId.toInt(),
+                                elapsedSeconds
+                            )
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Failed to heartbeat session duration", e)
+                        }
+                    }
+                }
 
                 if (now >= nextWarningAtElapsedRealtime) {
                     // An alert that fails once must never end the schedule: an

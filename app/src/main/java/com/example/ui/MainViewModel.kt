@@ -63,8 +63,10 @@ class MainViewModel(
         val context = application.applicationContext
         if (isServiceRunning.value) {
             // Stop service
+            DetoxService.persistServiceEnabled(context, false)
             context.stopService(Intent(context, DetoxService::class.java))
         } else {
+            DetoxService.persistServiceEnabled(context, true)
             // Start service
             val intent = Intent(context, DetoxService::class.java).apply {
                 putExtra("delay_seconds", selectedDelaySeconds.value)

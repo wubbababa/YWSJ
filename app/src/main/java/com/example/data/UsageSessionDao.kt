@@ -23,6 +23,12 @@ interface UsageSessionDao {
     suspend fun closeSession(id: Int, lockTime: Long, durationSeconds: Long)
 
     @Query(
+        "UPDATE usage_sessions SET durationSeconds = :durationSeconds " +
+            "WHERE id = :id AND lockTime = 0"
+    )
+    suspend fun updateSessionDuration(id: Int, durationSeconds: Long)
+
+    @Query(
         "UPDATE usage_sessions SET warned = 1, warningCount = warningCount + 1 WHERE id = :id"
     )
     suspend fun markSessionWarned(id: Int)

@@ -149,7 +149,7 @@ private fun NetworkWhitelistScreen(onBack: () -> Unit) {
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "只允许勾选的应用访问网络",
+                        text = "只允许勾选的应用访问网络（勾选 VPN 应用会让其他应用经隧道联网）",
                         color = MinimalTextMuted,
                         fontSize = 12.sp
                     )

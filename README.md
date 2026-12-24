@@ -1,21 +1,32 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# 又玩手机
 
-# Run and deploy your AI Studio app
+一个戒手机依赖的安卓工具：解锁后开始计时，到时间强制提醒你放下手机；也可以给每个应用单独限时，到时倒计时 1 分钟后直接锁屏。
 
-This contains everything you need to run your app locally.
+## 功能
 
-View your app in AI Studio: https://ai.studio/apps/d1c3551d-073f-494b-99b7-f0d4b23675a7
+- **守护提醒**：解锁后按设定的间隔（10 秒 / 1 / 3 / 5 分钟）弹出全屏悬浮窗警告，带震动；使用记录（解锁次数、警告次数、平均时长、历史轨迹）在首页看板展示。守护服务开机/更新后自动恢复。
+- **应用限时**：每个应用单独设置每日限时分钟数（可自定义），按日累计、0 点重置。到时顶部横幅 60 秒倒计时，可点「增加5分钟 / 增加15分钟」（只对今天有效）或「立即锁屏」；离开该应用取消倒计时，倒计时结束直接锁屏。靠无障碍服务识别前台应用并锁屏，需要手动开启。
+- **应用桌面**：可选作默认桌面，按启动次数和使用时长自动排序应用。
+- **联网白名单**（需 Root）：用 iptables 只允许勾选的应用联网，开机自动恢复。注意：与白名单应用共用 UID 的应用也会被放行；勾选 VPN 应用会让其他应用经隧道联网。
 
-## Run Locally
+## 权限说明
 
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+悬浮窗（后台弹出警告）、通知、全屏提醒、忽略电池优化、使用情况访问（桌面排序）、无障碍（应用限时识别与锁屏）、开机启动（恢复守护与防火墙）。数据只存在本机，不联网上报。
 
+## 构建
 
-1. Open Android Studio
-2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
+需要 JDK 17 与 Android SDK（compileSdk 36）。仓库带 Gradle Wrapper：
+
+```bash
+./gradlew :app:testDebugUnitTest   # 单元测试
+./gradlew :app:assembleDebug       # 调试包
+./gradlew :app:assembleRelease     # 发布包（需签名环境变量，见下）
+```
+
+发布签名通过环境变量注入：`KEYSTORE_PATH`（默认仓库根目录 `my-upload-key.jks`）、`STORE_PASSWORD`、`KEY_PASSWORD`，key alias 固定为 `upload`。GitHub Actions 在推送 `main` 时自动构建并更新滚动 Release `apk-latest`（配置了签名 secrets 时发正式签名包，否则发 debug 包）。
+
+最低支持 Android 8.0（API 26）；应用限时的锁屏动作需要 Android 9+。
+
+## 说明
+
+包名 `com.aistudio.dontplayphone.kxtmry` 与代码包名 `com.example` 是早期模板遗留，为保证已装用户可覆盖升级而保留，不再更改。
