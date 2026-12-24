@@ -111,7 +111,7 @@ jobs:
         ls -lh dist
 
     - name: Upload the APK as a workflow artifact
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: apk-${{ steps.meta.outputs.version }}-${{ github.run_number }}
         path: dist/*.apk
