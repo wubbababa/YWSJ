@@ -24,7 +24,8 @@ data class LauncherAppInfo(
     val icon: ImageBitmap,
     val launchCount: Int,
     val usageTimeMillis: Long,
-    val lastUsedTime: Long
+    val lastUsedTime: Long,
+    val todayUsageMillis: Long = 0L
 )
 
 data class NetworkAppInfo(
@@ -58,10 +59,24 @@ class InstalledAppRepository(private val context: Context) {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    suspend fun loadLauncherApps(store: AppControlStore): List<LauncherAppInfo> {
+    /**
+     * Loads launcher apps. Order is frozen: it follows the saved order and
+     * only changes when [resort] is true (the user tapped refresh), which
+     * re-ranks by launch count / usage and saves the new order. Newly
+     * installed apps are appended at the end either way.
+     */
+    suspend fun loadLauncherApps(
+        store: AppControlStore,
+        resort: Boolean = false
+    ): List<LauncherAppInfo> {
         return withContext(Dispatchers.IO) {
             val usageByPackage = if (hasUsageAccess()) {
                 queryUsageByPackage()
+            } else {
+                emptyMap()
+            }
+            val todayByPackage = if (hasUsageAccess()) {
+                queryTodayUsageByPackage()
             } else {
                 emptyMap()
             }
@@ -72,9 +87,9 @@ class InstalledAppRepository(private val context: Context) {
                 0
             )
 
-            resolvedApps.asSequence()
+            val ranked = resolvedApps.asSequence()
                 .mapNotNull { resolveInfo ->
-                    buildLauncherApp(resolveInfo, usageByPackage, store)
+                    buildLauncherApp(resolveInfo, usageByPackage, todayByPackage, store)
                 }
                 .distinctBy { it.packageName }
                 .sortedWith(Comparator<LauncherAppInfo> { first, second ->
@@ -90,6 +105,18 @@ class InstalledAppRepository(private val context: Context) {
                     )
                 })
                 .toList()
+
+            val savedOrder = store.getSavedOrder()
+            val ordered = if (resort || savedOrder.isEmpty()) {
+                ranked
+            } else {
+                val byPackage = ranked.associateBy { it.packageName }
+                applySavedOrder(ranked.map { it.packageName }, savedOrder)
+                    .mapNotNull { byPackage[it] }
+            }
+            // Persist so new installs stay at the end and removed apps drop.
+            store.saveOrder(ordered.map { it.packageName })
+            ordered
         }
     }
 
@@ -113,6 +140,7 @@ class InstalledAppRepository(private val context: Context) {
     private fun buildLauncherApp(
         resolveInfo: ResolveInfo,
         usageByPackage: Map<String, UsageStatsSummary>,
+        todayByPackage: Map<String, Long>,
         store: AppControlStore
     ): LauncherAppInfo? {
         val appInfo = resolveInfo.activityInfo?.applicationInfo ?: return null
@@ -124,13 +152,16 @@ class InstalledAppRepository(private val context: Context) {
             LauncherAppInfo(
                 packageName = packageName,
                 label = resolveInfo.loadLabel(packageManager).toString(),
-                icon = iconToImageBitmap(resolveInfo.loadIcon(packageManager)),
+                icon = cachedIcon(packageName) {
+                    resolveInfo.loadIcon(packageManager)
+                },
                 launchCount = maxOf(
                     usage.launchCount,
                     store.getLaunchCount(packageName)
                 ),
                 usageTimeMillis = usage.totalTimeInForeground,
-                lastUsedTime = maxOf(usage.lastTimeUsed, store.getLastLaunchTime(packageName))
+                lastUsedTime = maxOf(usage.lastTimeUsed, store.getLastLaunchTime(packageName)),
+                todayUsageMillis = todayByPackage[packageName] ?: 0L
             )
         } catch (_: Exception) {
             null
@@ -214,6 +245,49 @@ class InstalledAppRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Foreground time since local midnight, computed from usage events so
+     * the header total matches "today" instead of a rolling daily bucket.
+     */
+    private fun queryTodayUsageByPackage(): Map<String, Long> {
+        val calendar = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val startTime = calendar.timeInMillis
+        val endTime = System.currentTimeMillis()
+        val totals = mutableMapOf<String, Long>()
+        val resumedAt = mutableMapOf<String, Long>()
+        val events = usageStatsManager.queryEvents(startTime, endTime)
+            ?: return totals
+        val event = UsageEvents.Event()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val packageName = event.packageName ?: continue
+            when (event.eventType) {
+                UsageEvents.Event.ACTIVITY_RESUMED ->
+                    resumedAt[packageName] = event.timeStamp
+                UsageEvents.Event.ACTIVITY_PAUSED,
+                UsageEvents.Event.ACTIVITY_STOPPED -> {
+                    val since = resumedAt.remove(packageName) ?: continue
+                    totals[packageName] = (totals[packageName] ?: 0L) +
+                        (event.timeStamp - since).coerceAtLeast(0L)
+                }
+            }
+        }
+        resumedAt.forEach { (packageName, since) ->
+            totals[packageName] = (totals[packageName] ?: 0L) +
+                (endTime - since).coerceAtLeast(0L)
+        }
+        return totals
+    }
+
+    private fun cachedIcon(packageName: String, load: () -> Drawable): ImageBitmap {
+        return iconCache.getOrPut(packageName) { iconToImageBitmap(load()) }
+    }
+
     private fun iconToImageBitmap(drawable: Drawable): ImageBitmap {
         return drawable.toBitmap(width = ICON_SIZE_PX, height = ICON_SIZE_PX).asImageBitmap()
     }
@@ -225,6 +299,9 @@ class InstalledAppRepository(private val context: Context) {
     )
 
     private companion object {
+        // Icons rarely change; caching them makes returning to the home
+        // screen instant instead of re-rendering every icon.
+        val iconCache = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
         const val USAGE_WINDOW_MILLIS = 30L * 24L * 60L * 60L * 1000L
         const val ICON_SIZE_PX = 128
     }

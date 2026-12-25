@@ -66,6 +66,48 @@ class AppControlStore(context: Context) {
         return preferences.getBoolean(KEY_FIREWALL_STATUS_ERROR, false)
     }
 
+    fun getPinnedPackages(): List<String> {
+        return preferences.getString(KEY_PINNED, "")
+            .orEmpty()
+            .split(",")
+            .filter { it.isNotBlank() }
+    }
+
+    fun setPinned(packageName: String, pinned: Boolean) {
+        val current = getPinnedPackages().toMutableList()
+        if (pinned) {
+            if (packageName !in current) current.add(packageName)
+        } else {
+            current.remove(packageName)
+        }
+        preferences.edit().putString(KEY_PINNED, current.joinToString(",")).apply()
+    }
+
+    fun getHiddenPackages(): Set<String> {
+        return preferences.getStringSet(KEY_HIDDEN, emptySet())?.toSet().orEmpty()
+    }
+
+    fun setHidden(packageName: String, hidden: Boolean) {
+        val current = getHiddenPackages().toMutableSet()
+        if (hidden) current.add(packageName) else current.remove(packageName)
+        preferences.edit().putStringSet(KEY_HIDDEN, HashSet(current)).apply()
+    }
+
+    /**
+     * The frozen launcher order. It only changes when the user taps the
+     * refresh button; launch counts keep accumulating silently meanwhile.
+     */
+    fun getSavedOrder(): List<String> {
+        return preferences.getString(KEY_ORDER, "")
+            .orEmpty()
+            .split(",")
+            .filter { it.isNotBlank() }
+    }
+
+    fun saveOrder(packageNames: List<String>) {
+        preferences.edit().putString(KEY_ORDER, packageNames.joinToString(",")).apply()
+    }
+
     private fun launchCountKey(packageName: String) = "launch_count_$packageName"
 
     private fun lastLaunchKey(packageName: String) = "last_launch_$packageName"
@@ -76,5 +118,22 @@ class AppControlStore(context: Context) {
         const val KEY_FIREWALL_ENABLED = "firewall_enabled"
         const val KEY_FIREWALL_MESSAGE = "firewall_message"
         const val KEY_FIREWALL_STATUS_ERROR = "firewall_status_error"
+        const val KEY_PINNED = "launcher_pinned"
+        const val KEY_HIDDEN = "launcher_hidden"
+        const val KEY_ORDER = "launcher_order"
     }
+}
+
+/**
+ * Orders [packages] by the frozen [savedOrder]; packages not in the saved
+ * order (newly installed) keep their relative order at the end, and saved
+ * entries for uninstalled packages drop out.
+ */
+fun applySavedOrder(packages: List<String>, savedOrder: List<String>): List<String> {
+    if (savedOrder.isEmpty()) return packages
+    val indexByPackage = savedOrder.withIndex().associate { it.value to it.index }
+    return packages.sortedWith(
+        compareBy<String> { indexByPackage[it] ?: Int.MAX_VALUE }
+            .thenBy { packages.indexOf(it) }
+    )
 }

@@ -4,6 +4,7 @@ import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -13,9 +14,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,23 +29,32 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,7 +63,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -87,23 +101,33 @@ private fun LauncherScreen() {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val store = remember { AppControlStore(appContext) }
+    val limitStore = remember { AppLimitStore(appContext) }
     val repository = remember { InstalledAppRepository(appContext) }
     val coroutineScope = rememberCoroutineScope()
 
     var apps by remember { mutableStateOf<List<LauncherAppInfo>>(emptyList()) }
+    var pinned by remember { mutableStateOf(store.getPinnedPackages()) }
+    var hidden by remember { mutableStateOf(store.getHiddenPackages()) }
+    var limits by remember { mutableStateOf(effectiveLimits(limitStore)) }
     var isLoading by remember { mutableStateOf(true) }
     var statusMessage by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
     var hasUsageAccess by remember { mutableStateOf(repository.hasUsageAccess()) }
     var isDefaultHome by remember { mutableStateOf(context.isDefaultHome()) }
+    var pendingLaunch by remember { mutableStateOf<LauncherAppInfo?>(null) }
 
-    fun reloadApps() {
+    fun reloadApps(resort: Boolean = false) {
         coroutineScope.launch {
-            isLoading = true
+            // Only the very first load shows a spinner; returning home keeps
+            // the current grid on screen while data refreshes silently.
+            if (apps.isEmpty()) isLoading = true
             try {
-                apps = repository.loadLauncherApps(store)
-                statusMessage = ""
+                apps = repository.loadLauncherApps(store, resort = resort)
+                pinned = store.getPinnedPackages()
+                hidden = store.getHiddenPackages()
+                limits = effectiveLimits(limitStore)
+                statusMessage = if (resort) "已按最新使用数据重新排序" else ""
             } catch (e: Exception) {
-                apps = emptyList()
                 statusMessage = "读取应用列表失败：${e.message.orEmpty()}"
             } finally {
                 hasUsageAccess = repository.hasUsageAccess()
@@ -128,6 +152,32 @@ private fun LauncherScreen() {
     BackHandler(enabled = isDefaultHome) {
         // A home screen must not finish itself when the user presses Back.
     }
+
+    fun onAppClicked(app: LauncherAppInfo) {
+        // Friction for limited apps: show today's usage before opening.
+        if (limits.containsKey(app.packageName)) {
+            pendingLaunch = app
+        } else {
+            launchApp(context, store, app)
+        }
+    }
+
+    val searching = query.isNotBlank()
+    val visibleApps = apps.filter { app ->
+        if (searching) {
+            app.label.contains(query, ignoreCase = true) ||
+                app.packageName.contains(query, ignoreCase = true)
+        } else {
+            app.packageName !in hidden
+        }
+    }
+    val pinnedApps = if (searching) {
+        emptyList()
+    } else {
+        pinned.mapNotNull { pkg -> visibleApps.firstOrNull { it.packageName == pkg } }
+    }
+    val restApps = visibleApps.filter { it.packageName !in pinned }
+    val todayTotalMillis = apps.sumOf { it.todayUsageMillis }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -160,9 +210,20 @@ private fun LauncherScreen() {
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "按启动次数和使用时长自动排序",
+                        text = if (hasUsageAccess) {
+                            "今日已用 ${formatDuration(todayTotalMillis)}"
+                        } else {
+                            "顺序固定，点刷新才按使用频率重排"
+                        },
                         color = MinimalTextMuted,
                         fontSize = 12.sp
+                    )
+                }
+                IconButton(onClick = { reloadApps(resort = true) }) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "按使用频率重新排序",
+                        tint = MinimalPurplePrimary
                     )
                 }
                 IconButton(onClick = { openNetworkWhitelist(context) }) {
@@ -188,14 +249,33 @@ private fun LauncherScreen() {
                 }
             }
 
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("搜索应用") },
+                leadingIcon = {
+                    Icon(Icons.Default.Search, contentDescription = null)
+                },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "清空搜索")
+                        }
+                    }
+                } else {
+                    null
+                },
+                shape = RoundedCornerShape(16.dp)
+            )
+
             if (!isDefaultHome) {
                 HomeRoleCard(
                     onRequestHomeRole = {
                         requestHomeRole(context, homeRoleLauncher)
                     }
                 )
-            } else {
-                SwitchHomeCard(onSwitchHome = { openHomeSettings(context) })
             }
 
             if (!hasUsageAccess) {
@@ -209,14 +289,14 @@ private fun LauncherScreen() {
             if (statusMessage.isNotBlank()) {
                 Text(
                     text = statusMessage,
-                    color = MaterialTheme.colorScheme.error,
+                    color = MinimalTextMuted,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(vertical = 6.dp)
                 )
             }
 
             when {
-                isLoading -> {
+                isLoading && apps.isEmpty() -> {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
@@ -225,13 +305,13 @@ private fun LauncherScreen() {
                     }
                 }
 
-                apps.isEmpty() -> {
+                visibleApps.isEmpty() -> {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "未找到可启动的应用",
+                            text = if (searching) "没有匹配的应用" else "未找到可启动的应用",
                             color = MinimalTextMuted
                         )
                     }
@@ -239,24 +319,65 @@ private fun LauncherScreen() {
 
                 else -> {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 88.dp),
+                        columns = GridCells.Fixed(4),
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(top = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(
-                            items = apps,
-                            key = { it.packageName }
-                        ) { app ->
+                        if (pinnedApps.isNotEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                SectionLabel("置顶")
+                            }
+                            items(items = pinnedApps, key = { "pin_${it.packageName}" }) { app ->
+                                LauncherAppTile(
+                                    app = app,
+                                    limitMinutes = limits[app.packageName],
+                                    usedMinutesToday = limitStore
+                                        .getUsedSecondsToday(app.packageName) / 60,
+                                    isPinned = true,
+                                    isHidden = app.packageName in hidden,
+                                    onClick = { onAppClicked(app) },
+                                    onTogglePin = {
+                                        store.setPinned(app.packageName, false)
+                                        pinned = store.getPinnedPackages()
+                                    },
+                                    onToggleHidden = {
+                                        store.setHidden(app.packageName, true)
+                                        hidden = store.getHiddenPackages()
+                                    },
+                                    onSetLimit = { openAppLimit(context) },
+                                    onAppInfo = { openAppInfo(context, app.packageName) },
+                                    onUninstall = { uninstallApp(context, app.packageName) }
+                                )
+                            }
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                SectionLabel("全部应用")
+                            }
+                        }
+                        items(items = restApps, key = { it.packageName }) { app ->
                             LauncherAppTile(
                                 app = app,
-                                onClick = {
-                                    launchApp(context, store, app)
-                                    statusMessage = ""
-                                    reloadApps()
-                                }
+                                limitMinutes = limits[app.packageName],
+                                usedMinutesToday = limitStore
+                                    .getUsedSecondsToday(app.packageName) / 60,
+                                isPinned = app.packageName in pinned,
+                                isHidden = app.packageName in hidden,
+                                onClick = { onAppClicked(app) },
+                                onTogglePin = {
+                                    val nowPinned = app.packageName !in pinned
+                                    store.setPinned(app.packageName, nowPinned)
+                                    pinned = store.getPinnedPackages()
+                                },
+                                onToggleHidden = {
+                                    val nowHidden = app.packageName !in hidden
+                                    store.setHidden(app.packageName, nowHidden)
+                                    hidden = store.getHiddenPackages()
+                                },
+                                onSetLimit = { openAppLimit(context) },
+                                onAppInfo = { openAppInfo(context, app.packageName) },
+                                onUninstall = { uninstallApp(context, app.packageName) }
                             )
                         }
                     }
@@ -264,42 +385,51 @@ private fun LauncherScreen() {
             }
         }
     }
+
+    pendingLaunch?.let { app ->
+        val limit = limits[app.packageName] ?: 0
+        val usedMinutes = limitStore.getUsedSecondsToday(app.packageName) / 60
+        val overLimit = usedMinutes >= limit
+        AlertDialog(
+            onDismissRequest = { pendingLaunch = null },
+            title = { Text(app.label) },
+            text = {
+                Text(
+                    if (overLimit) {
+                        "今天已经用了 $usedMinutes 分钟，超过了 $limit 分钟的限时。还要打开吗？"
+                    } else {
+                        "今天已用 $usedMinutes 分钟，限时 $limit 分钟，还剩 ${limit - usedMinutes} 分钟。"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingLaunch = null
+                        launchApp(context, store, app)
+                    }
+                ) {
+                    Text(if (overLimit) "仍然打开" else "打开")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLaunch = null }) {
+                    Text("不打开了")
+                }
+            }
+        )
+    }
 }
 
 @Composable
-private fun SwitchHomeCard(onSwitchHome: () -> Unit) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 5.dp),
-        colors = CardDefaults.cardColors(containerColor = MinimalPurpleLight)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "当前默认桌面",
-                    color = MinimalTextMain,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "想换回原来的桌面，可进入系统设置重新选择。",
-                    color = MinimalTextMuted,
-                    fontSize = 12.sp
-                )
-            }
-            Spacer(modifier = Modifier.size(10.dp))
-            Button(onClick = onSwitchHome) {
-                Text("切换桌面")
-            }
-        }
-    }
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        color = MinimalTextMuted,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 4.dp)
+    )
 }
 
 @Composable
@@ -307,19 +437,20 @@ private fun HomeRoleCard(onRequestHomeRole: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 5.dp),
-        colors = CardDefaults.cardColors(containerColor = MinimalPurpleLight)
+            .padding(vertical = 6.dp),
+        colors = CardDefaults.cardColors(containerColor = MinimalPurpleLight),
+        shape = RoundedCornerShape(18.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "将本页设为默认桌面",
+                text = "设为默认桌面",
                 color = MinimalTextMain,
                 fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
+                fontSize = 16.sp
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "设为 Home 后，每次返回桌面都会看到按使用频率排序的应用。",
+                text = "按 Home 键直接回到这里，常用应用永远在顺手的位置。",
                 color = MinimalTextMuted,
                 fontSize = 12.sp
             )
@@ -336,62 +467,140 @@ private fun UsageAccessCard(onRequestUsageAccess: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 5.dp),
-        colors = CardDefaults.cardColors(containerColor = MinimalTileBg)
+            .padding(vertical = 6.dp),
+        colors = CardDefaults.cardColors(containerColor = MinimalTileBg),
+        shape = RoundedCornerShape(18.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "本地启动次数已可用于排序；开启使用记录权限后，还会参考最近 30 天的启动次数和使用时长。",
-                color = MinimalTextMuted,
-                fontSize = 12.sp,
-                modifier = Modifier.weight(1f)
+                text = "开启使用情况访问",
+                color = MinimalTextMain,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp
             )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "用于统计启动次数、今日屏幕时间和排序，不开启也能用，只是排得不准。",
+                color = MinimalTextMuted,
+                fontSize = 12.sp
+            )
+            Spacer(modifier = Modifier.height(10.dp))
             Button(onClick = onRequestUsageAccess) {
-                Text("开启")
+                Text("去开启")
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LauncherAppTile(
     app: LauncherAppInfo,
-    onClick: () -> Unit
+    limitMinutes: Int?,
+    usedMinutesToday: Long,
+    isPinned: Boolean,
+    isHidden: Boolean,
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onToggleHidden: () -> Unit,
+    onSetLimit: () -> Unit,
+    onAppInfo: () -> Unit,
+    onUninstall: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(MinimalTileBg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Image(
-            bitmap = app.icon,
-            contentDescription = app.label,
-            modifier = Modifier.size(50.dp)
-        )
-        Spacer(modifier = Modifier.height(7.dp))
-        Text(
-            text = app.label,
-            color = MinimalTextMain,
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center
-        )
-        Text(
-            text = frequencyLabel(app),
-            color = MinimalTextMuted,
-            fontSize = 10.sp,
-            maxLines = 1
-        )
+    var menuExpanded by remember { mutableStateOf(false) }
+    val overLimit = limitMinutes != null && usedMinutesToday >= limitMinutes
+
+    Box {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(MinimalTileBg)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { menuExpanded = true }
+                )
+                .padding(horizontal = 6.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Image(
+                bitmap = app.icon,
+                contentDescription = app.label,
+                modifier = Modifier
+                    .size(50.dp)
+                    .alpha(if (overLimit || isHidden) 0.45f else 1f),
+                colorFilter = if (overLimit) {
+                    ColorFilter.colorMatrix(
+                        ColorMatrix().apply { setToSaturation(0f) }
+                    )
+                } else {
+                    null
+                }
+            )
+            Spacer(modifier = Modifier.height(7.dp))
+            Text(
+                text = app.label,
+                color = MinimalTextMain,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = when {
+                    isHidden -> "已隐藏"
+                    limitMinutes != null -> "$usedMinutesToday/$limitMinutes 分钟"
+                    else -> frequencyLabel(app)
+                },
+                color = if (overLimit) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MinimalTextMuted
+                },
+                fontSize = 10.sp,
+                maxLines = 1
+            )
+        }
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text(if (isPinned) "取消置顶" else "置顶") },
+                onClick = {
+                    menuExpanded = false
+                    onTogglePin()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(if (isHidden) "取消隐藏" else "隐藏") },
+                onClick = {
+                    menuExpanded = false
+                    onToggleHidden()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("设置限时") },
+                onClick = {
+                    menuExpanded = false
+                    onSetLimit()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("应用信息") },
+                onClick = {
+                    menuExpanded = false
+                    onAppInfo()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("卸载") },
+                onClick = {
+                    menuExpanded = false
+                    onUninstall()
+                }
+            )
+        }
     }
 }
 
@@ -406,6 +615,15 @@ private fun frequencyLabel(app: LauncherAppInfo): String {
     }
 }
 
+private fun formatDuration(millis: Long): String {
+    val minutes = millis / 60_000L
+    return when {
+        minutes < 1L -> "不到 1 分钟"
+        minutes < 60L -> "$minutes 分钟"
+        else -> "${minutes / 60L} 小时 ${minutes % 60L} 分钟"
+    }
+}
+
 private fun launchApp(
     context: Context,
     store: AppControlStore,
@@ -416,6 +634,26 @@ private fun launchApp(
     store.recordAppLaunch(app.packageName)
     launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
     context.startActivity(launchIntent)
+}
+
+private fun openAppLimit(context: Context) {
+    context.startActivity(Intent(context, AppLimitActivity::class.java))
+}
+
+private fun openAppInfo(context: Context, packageName: String) {
+    val intent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", packageName, null)
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    context.startActivity(intent)
+}
+
+private fun uninstallApp(context: Context, packageName: String) {
+    val intent = Intent(
+        Intent.ACTION_DELETE,
+        Uri.fromParts("package", packageName, null)
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    context.startActivity(intent)
 }
 
 private fun requestHomeRole(
@@ -467,4 +705,11 @@ private fun openNetworkWhitelist(context: Context) {
 
 private fun openDetoxSettings(context: Context) {
     context.startActivity(Intent(context, MainActivity::class.java))
+}
+
+/** Standing limits plus today's granted extensions, for badges and prompts. */
+private fun effectiveLimits(limitStore: AppLimitStore): Map<String, Int> {
+    return limitStore.getAllLimits().keys.associateWith { packageName ->
+        limitStore.getEffectiveLimitMinutes(packageName) ?: 0
+    }
 }
