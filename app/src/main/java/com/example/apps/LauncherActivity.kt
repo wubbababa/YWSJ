@@ -461,7 +461,6 @@ private fun LauncherScreen() {
                     fontSize = 12.sp
                 )
             }
-            }
         }
     }
 
