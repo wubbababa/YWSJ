@@ -17,7 +17,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -36,6 +40,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -67,6 +74,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -75,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.example.MainActivity
+import com.example.service.AppLimitAccessibilityService
 import com.example.ui.theme.MinimalBg
 import com.example.ui.theme.MinimalPurpleLight
 import com.example.ui.theme.MinimalPurplePrimary
@@ -115,6 +124,10 @@ private fun LauncherScreen() {
     var hasUsageAccess by remember { mutableStateOf(repository.hasUsageAccess()) }
     var isDefaultHome by remember { mutableStateOf(context.isDefaultHome()) }
     var pendingLaunch by remember { mutableStateOf<LauncherAppInfo?>(null) }
+    var drawerOpen by remember { mutableStateOf(false) }
+    var folders by remember { mutableStateOf(store.getFolders()) }
+    var openFolder by remember { mutableStateOf<String?>(null) }
+    var folderTarget by remember { mutableStateOf<LauncherAppInfo?>(null) }
 
     fun reloadApps(resort: Boolean = false) {
         coroutineScope.launch {
@@ -126,6 +139,7 @@ private fun LauncherScreen() {
                 pinned = store.getPinnedPackages()
                 hidden = store.getHiddenPackages()
                 limits = effectiveLimits(limitStore)
+                folders = store.getFolders()
                 statusMessage = if (resort) "已按最新使用数据重新排序" else ""
             } catch (e: Exception) {
                 statusMessage = "读取应用列表失败：${e.message.orEmpty()}"
@@ -162,6 +176,37 @@ private fun LauncherScreen() {
         }
     }
 
+    @Composable
+    fun AppTile(app: LauncherAppInfo) {
+        LauncherAppTile(
+            app = app,
+            limitMinutes = limits[app.packageName],
+            usedMinutesToday = limitStore.getUsedSecondsToday(app.packageName) / 60,
+            isPinned = app.packageName in pinned,
+            isHidden = app.packageName in hidden,
+            folderName = folders.entries.firstOrNull {
+                app.packageName in it.value
+            }?.key,
+            onClick = { onAppClicked(app) },
+            onTogglePin = {
+                store.setPinned(app.packageName, app.packageName !in pinned)
+                pinned = store.getPinnedPackages()
+            },
+            onToggleHidden = {
+                store.setHidden(app.packageName, app.packageName !in hidden)
+                hidden = store.getHiddenPackages()
+            },
+            onAddToFolder = { folderTarget = app },
+            onRemoveFromFolder = {
+                store.removeFromFolder(app.packageName)
+                folders = store.getFolders()
+            },
+            onSetLimit = { openAppLimit(context) },
+            onAppInfo = { openAppInfo(context, app.packageName) },
+            onUninstall = { uninstallApp(context, app.packageName) }
+        )
+    }
+
     val searching = query.isNotBlank()
     val visibleApps = apps.filter { app ->
         if (searching) {
@@ -176,7 +221,21 @@ private fun LauncherScreen() {
     } else {
         pinned.mapNotNull { pkg -> visibleApps.firstOrNull { it.packageName == pkg } }
     }
-    val restApps = visibleApps.filter { it.packageName !in pinned }
+    val folderMembers = folders.values.flatten().toSet()
+    val restApps = visibleApps.filter {
+        it.packageName !in pinned && it.packageName !in folderMembers
+    }
+    val frequentApps = if (searching) visibleApps else restApps.take(HOME_FREQUENT_COUNT)
+    val drawerApps = apps
+        .filter { app ->
+            if (searching) {
+                app.label.contains(query, ignoreCase = true) ||
+                    app.packageName.contains(query, ignoreCase = true)
+            } else {
+                app.packageName !in hidden
+            }
+        }
+        .sortedBy { it.label.lowercase() }
     val todayTotalMillis = apps.sumOf { it.todayUsageMillis }
 
     Scaffold(
@@ -188,6 +247,16 @@ private fun LauncherScreen() {
                 .fillMaxSize()
                 .padding(innerPadding)
                 .padding(horizontal = 18.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (!AppLimitAccessibilityService.lockScreen()) {
+                                statusMessage =
+                                    "双击锁屏需要先开启无障碍服务（应用限时页里开）"
+                            }
+                        }
+                    )
+                }
         ) {
             Row(
                 modifier = Modifier
@@ -321,7 +390,8 @@ private fun LauncherScreen() {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(4),
                         modifier = Modifier
-                            .fillMaxSize()
+                            .weight(1f)
+                            .fillMaxWidth()
                             .padding(top = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -331,59 +401,156 @@ private fun LauncherScreen() {
                                 SectionLabel("置顶")
                             }
                             items(items = pinnedApps, key = { "pin_${it.packageName}" }) { app ->
-                                LauncherAppTile(
-                                    app = app,
-                                    limitMinutes = limits[app.packageName],
-                                    usedMinutesToday = limitStore
-                                        .getUsedSecondsToday(app.packageName) / 60,
-                                    isPinned = true,
-                                    isHidden = app.packageName in hidden,
-                                    onClick = { onAppClicked(app) },
-                                    onTogglePin = {
-                                        store.setPinned(app.packageName, false)
-                                        pinned = store.getPinnedPackages()
-                                    },
-                                    onToggleHidden = {
-                                        store.setHidden(app.packageName, true)
-                                        hidden = store.getHiddenPackages()
-                                    },
-                                    onSetLimit = { openAppLimit(context) },
-                                    onAppInfo = { openAppInfo(context, app.packageName) },
-                                    onUninstall = { uninstallApp(context, app.packageName) }
-                                )
-                            }
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                SectionLabel("全部应用")
+                                AppTile(app)
                             }
                         }
-                        items(items = restApps, key = { it.packageName }) { app ->
-                            LauncherAppTile(
-                                app = app,
-                                limitMinutes = limits[app.packageName],
-                                usedMinutesToday = limitStore
-                                    .getUsedSecondsToday(app.packageName) / 60,
-                                isPinned = app.packageName in pinned,
-                                isHidden = app.packageName in hidden,
-                                onClick = { onAppClicked(app) },
-                                onTogglePin = {
-                                    val nowPinned = app.packageName !in pinned
-                                    store.setPinned(app.packageName, nowPinned)
-                                    pinned = store.getPinnedPackages()
-                                },
-                                onToggleHidden = {
-                                    val nowHidden = app.packageName !in hidden
-                                    store.setHidden(app.packageName, nowHidden)
-                                    hidden = store.getHiddenPackages()
-                                },
-                                onSetLimit = { openAppLimit(context) },
-                                onAppInfo = { openAppInfo(context, app.packageName) },
-                                onUninstall = { uninstallApp(context, app.packageName) }
-                            )
+                        if (!searching && folders.isNotEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                SectionLabel("文件夹")
+                            }
+                            items(
+                                items = folders.entries.toList(),
+                                key = { "folder_${it.key}" }
+                            ) { (name, members) ->
+                                FolderTile(
+                                    name = name,
+                                    memberApps = members.mapNotNull { pkg ->
+                                        apps.firstOrNull { it.packageName == pkg }
+                                    },
+                                    onClick = { openFolder = name }
+                                )
+                            }
+                        }
+                        if (frequentApps.isNotEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                SectionLabel(if (searching) "搜索结果" else "常用")
+                            }
+                            items(items = frequentApps, key = { it.packageName }) { app ->
+                                AppTile(app)
+                            }
                         }
                     }
                 }
             }
+
+            // Bottom bar: swipe up or tap to open the app drawer.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MinimalTileBg)
+                    .clickable { drawerOpen = true }
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures { _, dragAmount ->
+                            if (dragAmount < -12f) drawerOpen = true
+                        }
+                    }
+                    .padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowUp,
+                    contentDescription = null,
+                    tint = MinimalPurplePrimary
+                )
+                Text(
+                    text = "全部应用（上滑打开 · 双击空白锁屏）",
+                    color = MinimalTextMuted,
+                    fontSize = 12.sp
+                )
+            }
+            }
         }
+    }
+
+    if (drawerOpen) {
+        AppDrawer(
+            apps = drawerApps,
+            query = query,
+            onQueryChange = { query = it },
+            onClose = { drawerOpen = false },
+            tile = { app -> AppTile(app) }
+        )
+    }
+
+    openFolder?.let { folderName ->
+        val members = folders[folderName].orEmpty()
+            .mapNotNull { pkg -> apps.firstOrNull { it.packageName == pkg } }
+        AlertDialog(
+            onDismissRequest = { openFolder = null },
+            title = { Text(folderName) },
+            text = {
+                if (members.isEmpty()) {
+                    Text("文件夹是空的")
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        modifier = Modifier.heightIn(max = 420.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(items = members, key = { it.packageName }) { app ->
+                            AppTile(app)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { openFolder = null }) { Text("关闭") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        store.deleteFolder(folderName)
+                        folders = store.getFolders()
+                        openFolder = null
+                    }
+                ) { Text("解散文件夹") }
+            }
+        )
+    }
+
+    folderTarget?.let { app ->
+        var newFolderName by remember(app.packageName) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { folderTarget = null },
+            title = { Text("把「${app.label}」加入文件夹") },
+            text = {
+                Column {
+                    folders.keys.forEach { name ->
+                        TextButton(
+                            onClick = {
+                                store.addToFolder(app.packageName, name)
+                                folders = store.getFolders()
+                                folderTarget = null
+                            }
+                        ) { Text(name) }
+                    }
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = { newFolderName = it },
+                        label = { Text("新建文件夹") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (newFolderName.isNotBlank()) {
+                            store.addToFolder(app.packageName, newFolderName)
+                            folders = store.getFolders()
+                        }
+                        folderTarget = null
+                    }
+                ) { Text("创建并加入") }
+            },
+            dismissButton = {
+                TextButton(onClick = { folderTarget = null }) { Text("取消") }
+            }
+        )
     }
 
     pendingLaunch?.let { app ->
@@ -500,9 +667,12 @@ private fun LauncherAppTile(
     usedMinutesToday: Long,
     isPinned: Boolean,
     isHidden: Boolean,
+    folderName: String?,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleHidden: () -> Unit,
+    onAddToFolder: () -> Unit,
+    onRemoveFromFolder: () -> Unit,
     onSetLimit: () -> Unit,
     onAppInfo: () -> Unit,
     onUninstall: () -> Unit
@@ -579,6 +749,22 @@ private fun LauncherAppTile(
                     onToggleHidden()
                 }
             )
+            DropdownMenuItem(
+                text = { Text("加入文件夹") },
+                onClick = {
+                    menuExpanded = false
+                    onAddToFolder()
+                }
+            )
+            if (folderName != null) {
+                DropdownMenuItem(
+                    text = { Text("移出文件夹「$folderName」") },
+                    onClick = {
+                        menuExpanded = false
+                        onRemoveFromFolder()
+                    }
+                )
+            }
             DropdownMenuItem(
                 text = { Text("设置限时") },
                 onClick = {
@@ -706,6 +892,136 @@ private fun openNetworkWhitelist(context: Context) {
 private fun openDetoxSettings(context: Context) {
     context.startActivity(Intent(context, MainActivity::class.java))
 }
+
+@Composable
+private fun FolderTile(
+    name: String,
+    memberApps: List<LauncherAppInfo>,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MinimalPurpleLight)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier.size(50.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (memberApps.isEmpty()) {
+                Icon(
+                    imageVector = Icons.Default.Folder,
+                    contentDescription = name,
+                    tint = MinimalPurplePrimary,
+                    modifier = Modifier.size(40.dp)
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    memberApps.take(4).chunked(2).forEach { rowApps ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            rowApps.forEach { app ->
+                                Image(
+                                    bitmap = app.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = name,
+            color = MinimalTextMain,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "${memberApps.size} 个应用",
+            color = MinimalTextMuted,
+            fontSize = 10.sp,
+            maxLines = 1
+        )
+    }
+}
+
+/** Full-screen app drawer: every app, alphabetical, with search. */
+@Composable
+private fun AppDrawer(
+    apps: List<LauncherAppInfo>,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
+    tile: @Composable (LauncherAppInfo) -> Unit
+) {
+    BackHandler { onClose() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MinimalBg)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 18.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "全部应用",
+                    color = MinimalTextMain,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onClose) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "关闭抽屉",
+                        tint = MinimalPurplePrimary
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("搜索应用") },
+                leadingIcon = {
+                    Icon(Icons.Default.Search, contentDescription = null)
+                },
+                shape = RoundedCornerShape(16.dp)
+            )
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(items = apps, key = { it.packageName }) { app ->
+                    tile(app)
+                }
+            }
+        }
+    }
+}
+
+private const val HOME_FREQUENT_COUNT = 16
 
 /** Standing limits plus today's granted extensions, for badges and prompts. */
 private fun effectiveLimits(limitStore: AppLimitStore): Map<String, Int> {

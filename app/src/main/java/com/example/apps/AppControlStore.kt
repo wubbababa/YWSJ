@@ -108,6 +108,59 @@ class AppControlStore(context: Context) {
         preferences.edit().putString(KEY_ORDER, packageNames.joinToString(",")).apply()
     }
 
+    /** Folder name -> member packages, in creation order. */
+    fun getFolders(): Map<String, List<String>> {
+        val raw = preferences.getString(KEY_FOLDERS, "").orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return raw.split(";").mapNotNull { entry ->
+            val parts = entry.split("=", limit = 2)
+            if (parts.size != 2 || parts[0].isBlank()) {
+                null
+            } else {
+                parts[0] to parts[1].split(",").filter { it.isNotBlank() }
+            }
+        }.toMap()
+    }
+
+    fun addToFolder(packageName: String, folderName: String) {
+        val name = folderName.replace(";", " ").replace("=", " ").trim()
+        if (name.isBlank()) return
+        val folders = getFolders().toMutableMap()
+        // An app lives in at most one folder.
+        folders.keys.toList().forEach { key ->
+            folders[key] = folders[key].orEmpty() - packageName
+        }
+        folders[name] = (folders[name].orEmpty() + packageName).distinct()
+        saveFolders(folders)
+    }
+
+    fun removeFromFolder(packageName: String) {
+        val folders = getFolders().toMutableMap()
+        folders.keys.toList().forEach { key ->
+            folders[key] = folders[key].orEmpty() - packageName
+        }
+        saveFolders(folders)
+    }
+
+    fun deleteFolder(folderName: String) {
+        val folders = getFolders().toMutableMap()
+        folders.remove(folderName)
+        saveFolders(folders)
+    }
+
+    fun folderOf(packageName: String): String? {
+        return getFolders().entries.firstOrNull { packageName in it.value }?.key
+    }
+
+    private fun saveFolders(folders: Map<String, List<String>>) {
+        val raw = folders.entries
+            .filter { it.value.isNotEmpty() }
+            .joinToString(";") { (name, members) ->
+                "$name=${members.joinToString(",")}"
+            }
+        preferences.edit().putString(KEY_FOLDERS, raw).apply()
+    }
+
     private fun launchCountKey(packageName: String) = "launch_count_$packageName"
 
     private fun lastLaunchKey(packageName: String) = "last_launch_$packageName"
@@ -121,6 +174,7 @@ class AppControlStore(context: Context) {
         const val KEY_PINNED = "launcher_pinned"
         const val KEY_HIDDEN = "launcher_hidden"
         const val KEY_ORDER = "launcher_order"
+        const val KEY_FOLDERS = "launcher_folders"
     }
 }
 

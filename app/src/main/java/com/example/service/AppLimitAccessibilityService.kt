@@ -57,6 +57,22 @@ class AppLimitAccessibilityService : AccessibilityService() {
         const val GRACE_SECONDS = 60
 
         val isRunning = MutableStateFlow(false)
+
+        @Volatile
+        private var instance: AppLimitAccessibilityService? = null
+
+        /**
+         * Locks the screen now (double-tap on the launcher). Returns false
+         * when the accessibility service is not running or Android is too
+         * old for GLOBAL_ACTION_LOCK_SCREEN.
+         */
+        fun lockScreen(): Boolean {
+            val service = instance ?: return false
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
+                return false
+            }
+            return service.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+        }
         val lastStatus = MutableStateFlow("尚无限时记录")
 
         /** Packages that are never treated as the foreground app. */
@@ -69,6 +85,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         store = AppLimitStore(this)
+        instance = this
         isRunning.value = true
         registerScreenReceiver()
         Log.d(TAG, "Accessibility service connected")
@@ -93,6 +110,7 @@ class AppLimitAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         isRunning.value = false
         tickJob?.cancel()
         hideBanner()
